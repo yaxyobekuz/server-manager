@@ -93,7 +93,16 @@ router.post('/', async (req, res) => {
 
   // Stateless: one server and one transport per request, discarded after, so
   // nothing about a caller survives into the next one.
-  const { server } = buildMcpServer(loopbackApi(identity.token));
+  //
+  // The identity goes in as well as the token: it decides which tools this
+  // login is even shown, and it is what the audit log records.
+  const { server } = buildMcpServer(loopbackApi(identity.token), {
+    auth: identity.auth,
+    // Only an `initialize` carries clientInfo, and this server keeps no
+    // session — so for every later request the user agent is what is left to
+    // name the caller by.
+    client: req.body?.params?.clientInfo?.name || String(req.headers['user-agent'] || '').slice(0, 80),
+  });
   const transport = new StreamableHTTPServerTransport({
     sessionIdGenerator: undefined,
     // Plain JSON replies instead of an SSE stream: simpler, and it survives

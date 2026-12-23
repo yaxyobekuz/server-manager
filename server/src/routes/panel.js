@@ -1,7 +1,9 @@
 import { Router } from 'express';
 import * as store from '../store.js';
 import * as selfUpdate from '../services/selfUpdate.js';
-import { toolCount } from '../mcp/server.js';
+import { toolCount, toolCountFor } from '../mcp/server.js';
+import { toolGroups } from '../mcp/tools/index.js';
+import * as mcpAudit from '../mcp/audit.js';
 import { config } from '../config.js';
 
 /**
@@ -51,7 +53,25 @@ router.post('/update', (req, res) => {
  * to manage: /mcp takes the panel password itself.
  */
 router.get('/mcp', (req, res) => {
-  res.json({ path: '/mcp', tools: toolCount(), ready: Boolean(config.adminPassword) });
+  res.json({
+    path: '/mcp',
+    tools: toolCount(),
+    // What the caller's own login would see — the owner sees everything, an
+    // admin sees the tools their permissions allow.
+    yours: toolCountFor(req.auth),
+    groups: toolGroups(),
+    ready: Boolean(config.adminPassword),
+  });
+});
+
+/**
+ * What Claude has actually been doing here. The web UI records who deployed
+ * what by itself; a model working over MCP leaves no such trail unless one
+ * is kept, so every tool call is written down and this is how it is read
+ * back. Secrets are stripped before anything is written.
+ */
+router.get('/mcp/activity', (req, res) => {
+  res.json({ calls: mcpAudit.recent(Number(req.query.limit) || 50) });
 });
 
 /**

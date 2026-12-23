@@ -108,6 +108,8 @@ export const api = {
   // MCP access for Claude on the user's own computer.
   panelMcp: () => request('GET', '/panel/mcp'),
   panelMcpPassword: () => request('GET', '/panel/mcp/password'),
+  // The trail of what Claude has actually called here, newest first.
+  panelMcpActivity: (limit = 25) => request('GET', `/panel/mcp/activity?limit=${limit}`),
   processes: () => request('GET', '/system/processes'),
   processAction: (id, action) => request('POST', `/system/processes/${id}/${action}`),
 };

@@ -23,6 +23,7 @@ import githubRoutes from './routes/github.js';
 import adminRoutes from './routes/admins.js';
 import transferRoutes from './routes/transfer.js';
 import panelRoutes from './routes/panel.js';
+import terminalRoutes from './routes/terminal.js';
 import mcpRoutes from './routes/mcp.js';
 
 // Last-resort safety net: never let a stray async error from a child process
@@ -66,6 +67,9 @@ app.get('/api/me', requireAuth, (req, res) => res.json({ me: req.auth }));
 app.use('/api/projects', requireAuth, projectRoutes);
 app.use('/api/services', requireAuth, serviceRoutes);
 app.use('/api/system', requireAuth, systemRoutes);
+// The terminal as ordinary endpoints, for callers that cannot hold a
+// WebSocket open — scripts and the MCP server. Same shells, same owner keys.
+app.use('/api/terminal', requireAuth, terminalRoutes);
 app.use('/api/admins', requireAuth, requireOwner, adminRoutes);
 // Project transfer between two servers running this panel. Owner-only on
 // both sides: a bundle carries source code, .env files and database dumps,
@@ -122,8 +126,9 @@ wss.on('connection', (ws, req) => {
   };
 
   // A session id is a capability: only the identity that opened a shell may
-  // attach to it again.
-  const ownerKey = auth.role === 'owner' ? 'owner' : `admin:${auth.adminId}`;
+  // attach to it again. The same key is used by the HTTP terminal API, so a
+  // shell opened there and one opened here belong to the same list.
+  const ownerKey = terminal.ownerKeyFor(auth);
 
   /**
    * Keep the connection from going idle.

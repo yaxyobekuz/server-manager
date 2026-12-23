@@ -9,6 +9,7 @@ import * as traffic from '../services/traffic.js';
 import * as domainScan from '../services/domainScan.js';
 import * as nginxSvc from '../services/nginx.js';
 import * as sysinfo from '../services/sysinfo.js';
+import * as logs from '../services/logs.js';
 import { run } from '../services/exec.js';
 import { requirePerm, requireOwner } from '../auth.js';
 import { config } from '../config.js';
@@ -395,6 +396,20 @@ router.get('/storage', requirePerm('statistics'), (req, res) => {
 router.get('/processes', requirePerm('processes'), async (req, res) => {
   try {
     res.json({ processes: await pm2.list() });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+/**
+ * The last lines of any pm2 process's logs — including processes this panel
+ * does not manage. The live view streams over the WebSocket; this is the
+ * snapshot, for a caller that wants the tail once (a script, MCP).
+ * `processes` permission, matching the page the list comes from.
+ */
+router.get('/processes/:id/logs', requirePerm('processes'), async (req, res) => {
+  try {
+    res.json(await logs.recentLogs(req.params.id, { lines: req.query.lines }));
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

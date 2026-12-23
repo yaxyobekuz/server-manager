@@ -5,6 +5,7 @@ import { Icon } from '../components/Icons.jsx';
 import { useMe, isOwner } from '../lib/useMe.js';
 import PanelUpdateCard from '../components/PanelUpdateCard.jsx';
 import { copyText } from '../lib/clipboard.js';
+import { timeAgo } from '../lib/format.js';
 
 /**
  * Owner-only panel settings: updating the panel itself, and the GitHub
@@ -196,7 +197,8 @@ function McpCard({ enabled }) {
       <p className="text-xs text-muted mt-1 leading-relaxed">
         This panel is also an MCP server, so Claude on your own computer can deploy services, read build logs, restart
         processes and edit variables here — {data.tools} tools, nothing to install. It takes this address and the
-        password you log in with; there is no second secret to manage.
+        password you log in with; there is no second secret to manage. Whoever's password is used, their permissions
+        are what Claude gets: it is shown the tools that login may actually use, and nothing else.
       </p>
 
       {!data.ready && (
@@ -228,6 +230,131 @@ function McpCard({ enabled }) {
           header instead of in the URL, which is the safer of the two where you have the choice.
         </p>
       )}
+
+      <McpTools groups={data.groups} total={data.tools} yours={data.yours} />
+      <McpActivity enabled={enabled} />
+    </div>
+  );
+}
+
+/**
+ * What Claude is actually handed, group by group.
+ *
+ * "70 tools" is a number; it does not tell the owner whether their panel's
+ * terminal, their domains or their admin list are reachable from a chat
+ * window. The names are the honest answer, so they are here — folded away,
+ * because the list is long and most visits do not need it.
+ */
+function McpTools({ groups, total, yours }) {
+  const [open, setOpen] = useState(false);
+  if (!groups?.length) return null;
+
+  return (
+    <div className="mt-4 pt-4 border-t border-line">
+      <button
+        onClick={() => setOpen(!open)}
+        className="flex items-center gap-2 text-xs text-gray-300 hover:text-white transition w-full"
+      >
+        <span className={`transition-transform ${open ? 'rotate-90' : ''}`}>
+          <Icon.chevron />
+        </span>
+        <span className="font-medium">What Claude can do here</span>
+        <span className="text-muted">
+          {groups.length} groups, {total} tools
+          {typeof yours === 'number' && yours !== total ? ` — ${yours} with your permissions` : ''}
+        </span>
+      </button>
+
+      {open && (
+        <div className="mt-3 space-y-3">
+          {groups.map((g) => (
+            <div key={g.group}>
+              <div className="text-[11px] text-muted uppercase tracking-wide">
+                {g.group} <span className="text-gray-500">· {g.tools.length}</span>
+              </div>
+              <div className="mt-1.5 flex flex-wrap gap-1">
+                {g.tools.map((t) => (
+                  <code
+                    key={t}
+                    className="rounded border border-line bg-bg-input px-1.5 py-0.5 font-mono text-[11px] text-gray-300"
+                  >
+                    {t}
+                  </code>
+                ))}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * What Claude has already done here.
+ *
+ * Everything the web UI does leaves a trail a person can reconstruct — a
+ * deployment is recorded, a variable shows who wrote it. A model working over
+ * MCP leaves none of that unless it is written down, and "which of these
+ * restarts was me and which was Claude" only has an answer if it was. Secrets
+ * are stripped before anything reaches the log.
+ */
+function McpActivity({ enabled }) {
+  const [open, setOpen] = useState(false);
+  const { data, isFetching, refetch } = useQuery({
+    queryKey: ['panelMcpActivity'],
+    queryFn: () => api.panelMcpActivity(25),
+    enabled: enabled && open,
+    refetchInterval: open ? 10_000 : false,
+  });
+
+  const calls = data?.calls || [];
+
+  return (
+    <div className="mt-4 pt-4 border-t border-line">
+      <div className="flex items-center gap-2">
+        <button
+          onClick={() => setOpen(!open)}
+          className="flex items-center gap-2 text-xs text-gray-300 hover:text-white transition"
+        >
+          <span className={`transition-transform ${open ? 'rotate-90' : ''}`}>
+            <Icon.chevron />
+          </span>
+          <span className="font-medium">Recent Claude activity</span>
+        </button>
+        {open && (
+          <button onClick={() => refetch()} className="btn-ghost text-[11px] ml-auto" disabled={isFetching}>
+            <Icon.restart /> {isFetching ? 'Reading…' : 'Refresh'}
+          </button>
+        )}
+      </div>
+
+      {open &&
+        (calls.length === 0 ? (
+          <p className="text-xs text-muted mt-3 leading-relaxed">
+            {isFetching ? 'Reading the log…' : 'Nothing yet — no tool has been called over MCP on this panel.'}
+          </p>
+        ) : (
+          <div className="mt-3 space-y-1">
+            {calls.map((c, i) => (
+              <div
+                key={`${c.at}-${i}`}
+                className="flex items-baseline gap-2 text-[11px] border-b border-line/50 last:border-0 py-1"
+              >
+                <span className={`shrink-0 ${c.ok ? 'text-ok' : 'text-danger'}`}>{c.ok ? '✓' : '✕'}</span>
+                <code className="font-mono text-[11px] text-gray-200 shrink-0">{c.tool}</code>
+                <span className="text-muted truncate min-w-0 flex-1" title={c.error || ''}>
+                  {c.error || c.client || ''}
+                </span>
+                <span className="text-gray-500 shrink-0">{c.who}</span>
+                <span className="text-gray-500 shrink-0 tabular-nums">{c.ms}ms</span>
+                <span className="text-gray-500 shrink-0 tabular-nums" title={c.at}>
+                  {timeAgo(c.at)}
+                </span>
+              </div>
+            ))}
+          </div>
+        ))}
     </div>
   );
 }

@@ -100,7 +100,14 @@ const ORPHAN_GRACE_MS = 10 * 60 * 1000;
 /** A finished shell sticks around only long enough to report how it ended. */
 const EXITED_GRACE_MS = 60 * 1000;
 /** Ceiling on concurrent shells, so a tab reloading in a loop cannot pile them up. */
-const MAX_SESSIONS = 12;
+const MAX_SESSIONS = 24;
+/**
+ * How long a shell opened over the HTTP API (MCP, a script) lives with no
+ * activity. Such a shell has no socket to go quiet on, so "nobody is
+ * watching" cannot be detected — only "nobody has typed in a while" can.
+ * Every read, write or resize pushes this out again.
+ */
+export const API_IDLE_MS = 60 * 60 * 1000;
 
 const sessions = new Map();
 
@@ -111,7 +118,7 @@ const sessions = new Map();
  * without the check any logged-in admin who learned an id could take over
  * someone else's shell.
  */
-export function createSession({ cwd, env, cols, rows, ownerKey, label = '' }) {
+export function createSession({ cwd, env, cols, rows, ownerKey, label = '', idleMs = 0 }) {
   evictIfCrowded();
 
   const id = crypto.randomBytes(9).toString('base64url');
@@ -121,6 +128,8 @@ export function createSession({ cwd, env, cols, rows, ownerKey, label = '' }) {
     label,
     cwd,
     createdAt: new Date().toISOString(),
+    lastSeen: Date.now(),
+    idleMs,
     cols: clamp(cols, 20, 500, 80),
     rows: clamp(rows, 5, 200, 24),
     exited: false,
@@ -159,6 +168,8 @@ export function createSession({ cwd, env, cols, rows, ownerKey, label = '' }) {
   );
 
   sessions.set(id, s);
+  // A shell with no socket behind it is reaped on inactivity instead.
+  if (idleMs) schedule(s, idleMs);
   return api(s);
 }
 
@@ -167,6 +178,42 @@ export function getSession(id, ownerKey) {
   const s = sessions.get(id);
   if (!s || s.ownerKey !== ownerKey) return null;
   return api(s);
+}
+
+/**
+ * Every shell this identity owns, newest first — what a caller needs to pick
+ * one up again, whether it was opened from the browser or over the API. The
+ * numbers are stream positions: `total` is how many characters the shell has
+ * produced, which is where a reader that wants only new output starts.
+ */
+export function listSessions(ownerKey) {
+  return [...sessions.values()]
+    .filter((s) => s.ownerKey === ownerKey)
+    .map((s) => ({
+      id: s.id,
+      label: s.label,
+      cwd: s.cwd,
+      createdAt: s.createdAt,
+      lastSeenAt: new Date(s.lastSeen).toISOString(),
+      cols: s.cols,
+      rows: s.rows,
+      attached: Boolean(s.listener),
+      exited: s.exited,
+      exitCode: s.exitCode,
+      total: s.total,
+      buffered: s.buf.length,
+    }))
+    .sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
+}
+
+/**
+ * Who owns a shell. A session id is a capability, so the key has to be the
+ * identity and not the connection: the same owner reaches their shells from
+ * the browser, from the API and from MCP, and nobody else reaches them at
+ * all.
+ */
+export function ownerKeyFor(auth) {
+  return auth?.role === 'owner' ? 'owner' : `admin:${auth?.adminId}`;
 }
 
 function api(s) {
@@ -189,6 +236,7 @@ function api(s) {
     attach(onEvent) {
       clearTimeout(s.reaper);
       s.reaper = null;
+      s.lastSeen = Date.now();
       s.listener = onEvent;
       const missed = s.buf.slice(Math.max(0, s.mark - s.bufStart));
       if (missed) onEvent({ type: 'data', data: missed });
@@ -200,17 +248,52 @@ function api(s) {
     detach() {
       s.listener = null;
       s.mark = s.total;
-      schedule(s, s.exited ? EXITED_GRACE_MS : ORPHAN_GRACE_MS);
+      // A shell that was opened over the API keeps its longer idle window —
+      // a browser attaching to it for a look must not shorten its life.
+      const grace = s.exited ? EXITED_GRACE_MS : Math.max(ORPHAN_GRACE_MS, s.idleMs || 0);
+      schedule(s, grace);
     },
 
     write(data) {
+      touch(s);
       s.pty.write(data);
     },
 
     resize(cols, rows) {
+      touch(s);
       s.cols = clamp(cols, 20, 500, s.cols);
       s.rows = clamp(rows, 5, 200, s.rows);
       s.pty.resize(s.cols, s.rows);
+    },
+
+    /** Where the output stream stands now — the cursor a reader resumes from. */
+    get total() {
+      return s.total;
+    },
+
+    /**
+     * Output without taking over the stream, for a caller that polls instead
+     * of holding a socket open: everything from stream position `from`
+     * onwards, and where the stream now ends.
+     *
+     * `from` below the retained window means the caller fell behind the
+     * buffer — it gets what survives plus the count of what it missed,
+     * rather than a silent hole.
+     */
+    read(from) {
+      touch(s);
+      const start = Number.isFinite(from) ? Math.max(0, Math.min(from, s.total)) : s.bufStart;
+      const available = Math.max(start, s.bufStart);
+      return {
+        from: available,
+        to: s.total,
+        missed: Math.max(0, available - start),
+        data: s.buf.slice(available - s.bufStart),
+        exited: s.exited,
+        exitCode: s.exitCode,
+        cols: s.cols,
+        rows: s.rows,
+      };
     },
 
     kill() {
@@ -220,6 +303,15 @@ function api(s) {
       s.pty.kill();
     },
   };
+}
+
+/**
+ * Mark a shell as in use. For an API shell that also restarts its idle
+ * countdown — activity is the only sign of life it has.
+ */
+function touch(s) {
+  s.lastSeen = Date.now();
+  if (s.idleMs && !s.listener && !s.exited) schedule(s, s.idleMs);
 }
 
 function schedule(s, ms) {
@@ -235,7 +327,7 @@ function schedule(s, ms) {
 function evictIfCrowded() {
   if (sessions.size < MAX_SESSIONS) return;
   const idle = [...sessions.values()].filter((s) => !s.listener);
-  const victim = idle.sort((a, b) => a.mark - b.mark)[0] || [...sessions.values()][0];
+  const victim = idle.sort((a, b) => a.lastSeen - b.lastSeen)[0] || [...sessions.values()][0];
   if (!victim) return;
   clearTimeout(victim.reaper);
   sessions.delete(victim.id);
