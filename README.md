@@ -54,7 +54,20 @@ pm2 start server/src/index.js --name deploy
 ```
 
 Then point a domain at the platform's own port (default `4500`) — you can do this
-from the **Domains** tab of a service, or by hand in nginx.
+from the **Domains** tab of a service, or by hand in nginx. A hand-written vhost
+must proxy **three** paths to the panel, not just the web UI:
+
+```nginx
+location /api/ { proxy_pass http://127.0.0.1:4500; }   # REST API
+location /ws   { proxy_pass http://127.0.0.1:4500; }   # live logs / metrics (WebSocket)
+location /mcp  { proxy_pass http://127.0.0.1:4500; }   # MCP endpoint (POST) — see below
+location /     { try_files $uri /index.html; }         # the React UI
+```
+
+Miss `location /mcp` and the MCP connector fails: `/mcp` falls through to the SPA
+block, so nginx answers a **POST** with `405 Not Allowed` (text/html) — and Claude
+reports "expected Content-Type text/event-stream, got text/html". The web UI keeps
+working, so the gap is easy to miss until you try to connect Claude.
 
 ## Development
 
